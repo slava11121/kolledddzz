@@ -1,165 +1,236 @@
-const library = new Library({books, users, loans});
-const state = {query: '', genre: '', sortKey: '', sortDir: 1};
-const tbody = document.querySelector('#books tbody');
-const auth = document.getElementById('auth');
-const loginSection = document.getElementById('login');
-const loginForm = document.getElementById('login-form');
-const addForm = document.getElementById('add-form');
-const searchForm = document.getElementById('search-form');
-function stars(n) { return '★'.repeat(Math.round(n)) + '☆'.repeat(5 - Math.round(n)); }
-// 2.5 / 3.4
-function createRow(book) {
-    let row = document.createElement('tr');
-    row.className = 'book';
-    row.dataset.id = book.id;
-    row.dataset.genre = book.genre;
-    row.dataset.available = book.available;
-    row.classList.toggle('unavailable', !book.available);
-    for (let key of ['title', 'author', 'year', 'genre', 'rating']) {
-        let cell = document.createElement('td');
-        cell.className = key;
-        cell.textContent = book[key];
-        if (key === 'rating') {
-            cell.textContent = stars(book.rating);
-            cell.dataset.value = book.rating;
-            cell.title = String(book.rating);
-            cell.classList.toggle('top', book.rating >= 4.7);
-        }
-        row.append(cell);
+// Практическая работа №6. Доступ к DOM и обработчики событий переписаны на jQuery.
+// Данные/бизнес-логика остаются в library.js; localStorage — из работы №5.
+$(function () {
+  let library;
+  const state = { query: '', genre: '', sortKey: '', sortDir: 1 };
+  const stars = rating => {
+    const n = Math.min(5, Math.max(0, Math.round(Number(rating) || 0)));
+    return '★'.repeat(n) + '☆'.repeat(5 - n);
+  };
+
+  function showMessage(message, isError = false) {
+    $('#message').text(message).toggleClass('error', isError);
+  }
+  function act(action, successMessage) {
+    try {
+      action();
+        refresh();
+      showMessage(successMessage);
+    } catch (error) {
+      showMessage(error.message, true);
     }
-    let cell = document.createElement('td');
-    let button = document.createElement('button');
-    button.className = 'take';
-    button.type = 'button';
-    button.disabled = !book.available;
-    button.textContent = book.available ? 'Взять' : 'Выдана';
-    button.title = book.available ? 'Взять книгу' : 'Книга выдана';
-    cell.append(button);
-    row.append(cell);
-    return row;
-}
-function renderCatalog(list) { tbody.replaceChildren(...list.map(createRow)); }
-function refresh() {
+  }
+  // 6.2: createElement/classList/append/replaceChildren/textContent -> jQuery.
+  function createRow(book) {
+    const $row = $('<tr>', { class: 'book' })
+      .attr('data-id', book.id)
+      .attr('data-genre', book.genre)
+      .attr('data-available', book.available)
+      .toggleClass('unavailable', !book.available);
+
+    $.each(['title', 'author', 'year', 'genre', 'rating'], function (_, key) {
+      const $cell = $('<td>', { class: key })
+        .text(key === 'rating' ? stars(book.rating) : book[key]);
+      if (key === 'rating') {
+        $cell.attr('data-value', book.rating)
+          .attr('title', String(book.rating))
+          .toggleClass('top', book.rating >= 4.7);
+      }
+      $row.append($cell);
+    });
+    const $button = $('<button>', { class: 'take', type: 'button' })
+      .prop('disabled', !book.available)
+      .text(book.available ? 'Взять' : 'Выдана')
+      .attr('title', book.available ? 'Взять книгу' : 'Книга выдана');
+    $row.append($('<td>').append($button));
+    return $row;
+  }
+  function renderCatalog(list) {
+    const $tbody = $('#books tbody').empty();
+    $.each(list, function (_, book) { $tbody.append(createRow(book)); });
+    $('#catalog-empty').toggleClass('hidden', list.length !== 0);
+  }
+  function renderAuth() {
+    $('#auth').empty()
+      .text(library.currentUser ? `Здравствуйте, ${library.currentUser.name}! ` : 'Гость. ')
+      .append($('<button>', {
+        type: 'button',
+        id: library.currentUser ? 'logout-btn' : 'login-btn',
+        text: library.currentUser ? 'Выйти' : 'Войти'
+      }));
+  }
+  function closeLogin() {
+    $('#login').addClass('hidden');
+    $('#login-error').text('');
+    $('#login-btn').text('Войти');
+  }
+  function renderMyBooks() {
+    const $list = $('#my-list').empty();
+    if (!library.currentUser) {
+      $list.text('Войдите, чтобы увидеть свои книги');
+      return;
+    }
+    const active = library.getActiveLoans(library.currentUser.id);
+    if (!active.length) {
+      $list.text('Нет книг на руках');
+      return;
+    }
+    $.each(active, function (_, loan) {
+      const book = library.books.find(b => b.id === loan.bookId);
+      if (!book) return;
+      const $li = $('<li>').attr('data-book-id', book.id)
+        .text(`${book.title} — взята ${loan.takenAt} `);
+      $li.append($('<button>', { class: 'return', type: 'button', text: 'Вернуть' })
+        .attr('data-id', loan.id));
+      $list.append($li);
+    });
+  }
+  function renderHistory() {
+    const $list = $('#history').empty();
+    if (!library.currentUser) {
+      $list.text('Войдите, чтобы увидеть историю');
+      return;
+    }
+    const history = library.getHistory(library.currentUser.id);
+    if (!history.length) {
+      $list.text('История пуста');
+      return;
+    }
+    $.each(history, function (_, loan) {
+      const book = library.books.find(b => b.id === loan.bookId);
+      if (!book) return;
+      const $li = $('<li>').text(`${book.title} — ${loan.rating === null ? 'без оценки' : stars(loan.rating)} `);
+      const $select = $('<select>', { class: 'rate' })
+        .attr('data-id', loan.id)
+        .attr('aria-label', `Оценка: ${book.title}`);
+      $select.append($('<option>', { text: 'Оценить', value: '' }).prop('disabled', true));
+      for (let n = 1; n <= 5; n++) {
+        $select.append($('<option>', { text: stars(n), value: n }));
+      }
+      $select.val(loan.rating === null ? '' : String(loan.rating));
+      $li.append($select);
+      $list.append($li);
+    });
+  }
+  function refresh() {
     renderCatalog(library.find(state));
     renderMyBooks();
     renderHistory();
-    document.querySelectorAll('th[data-sort]').forEach(th => {
-        th.setAttribute('aria-sort', th.dataset.sort !== state.sortKey ? 'none' : state.sortDir === 1 ? 'ascending' : 'descending');
+    $('th[data-sort]').each(function () {
+      const key = $(this).data('sort');
+      $(this).attr('aria-sort', key !== state.sortKey ? 'none'
+        : state.sortDir === 1 ? 'ascending' : 'descending');
     });
-}
-searchForm.elements.q.addEventListener('input', e => { state.query = e.target.value; refresh(); });
-searchForm.elements.genre.addEventListener('change', e => { state.genre = e.target.value; refresh(); });
-searchForm.addEventListener('submit', e => { e.preventDefault(); refresh(); });
-// 4.2 — делегирование
- document.querySelector('#books thead').addEventListener('click', e => {
-    let th = e.target.closest('th[data-sort]');
-    if (!th) return;
-    let key = th.dataset.sort;
+  }
+
+  // 6.1: все события — $.on(); клики на динамических элементах — делегированные.
+  $('#search-form [name=q]').on('input', function () {
+    state.query = $(this).val();
+    refresh();
+  });
+  $('#search-form [name=genre]').on('change', function () {
+    state.genre = $(this).val();
+    refresh();
+  });
+  $('#search-form').on('submit', function (event) {
+    event.preventDefault();
+    refresh();
+  });
+  $('#books thead').on('click', 'th[data-sort]', function () {
+    const key = $(this).data('sort');
     state.sortDir = state.sortKey === key ? -state.sortDir : 1;
     state.sortKey = key;
     refresh();
-});
-tbody.addEventListener('click', e => {
-    let button = e.target.closest('.take');
-    if (!button || button.disabled) return;
-    take(Number(button.closest('tr.book').dataset.id));
-});
-function take(bookId) { act(() => library.takeBook(bookId), 'Книга выдана'); }
-// 4.3
-function showMessage(text, error = false) {
-    let p = document.getElementById('message');
-    p.textContent = text;
-    p.classList.toggle('error', error);
-}
-function act(fn, message) {
-    try { fn(); refresh(); showMessage(message); }
-    catch (e) { showMessage(e.message, true); }
-}
-function renderAuth() {
-    auth.replaceChildren(document.createTextNode(library.currentUser ? 'Здравствуйте, ' + library.currentUser.name + '! ' : 'Гость. '));
-    let button = document.createElement('button');
-    button.type = 'button';
-    button.id = library.currentUser ? 'logout-btn' : 'login-btn';
-    button.textContent = library.currentUser ? 'Выйти' : 'Войти';
-    auth.append(button);
-}
-function closeLogin() {
-    loginSection.classList.add('hidden');
-    document.getElementById('login-error').textContent = '';
-    let button = document.getElementById('login-btn');
-    if (button) button.textContent = 'Войти';
-}
-auth.addEventListener('click', e => {
-    if (e.target.closest('#logout-btn')) {
-        library.logout(); closeLogin(); renderAuth(); refresh(); showMessage('Вы вышли');
-    } else if (e.target.closest('#login-btn')) {
-        loginSection.classList.toggle('hidden');
-        e.target.textContent = loginSection.classList.contains('hidden') ? 'Войти' : 'Закрыть';
-    }
-});
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLogin(); });
-loginForm.addEventListener('submit', e => {
-    e.preventDefault();
-    let data = Object.fromEntries(new FormData(loginForm));
+  });
+  $('#books tbody').on('click', 'button.take', function () {
+    if ($(this).prop('disabled')) return;
+    const id = Number($(this).closest('tr.book').data('id'));
+    act(() => library.takeBook(id), 'Книга выдана');
+  });
+  $('#auth').on('click', '#logout-btn', function () {
+    library.logout();
+    closeLogin();
+    renderAuth();
+    refresh();
+    showMessage('Вы вышли');
+  });
+  $('#auth').on('click', '#login-btn', function () {
+    $('#login').toggleClass('hidden');
+    $(this).text($('#login').hasClass('hidden') ? 'Войти' : 'Закрыть');
+  });
+  $(document).on('keydown', function (event) {
+    if (event.key === 'Escape') closeLogin();
+  });
+  $('#login-form').on('submit', function (event) {
+    event.preventDefault();
+    const $form = $(this);
     try {
-        library.login(data.login, data.password);
-        loginForm.reset(); closeLogin(); renderAuth(); refresh(); showMessage('Вход выполнен');
-    } catch (e) { document.getElementById('login-error').textContent = e.message; }
-});
-// 4.4
-addForm.addEventListener('submit', e => {
-    e.preventDefault();
-    let error = document.getElementById('add-error');
+      library.login($form.find('[name=login]').val().trim(), $form.find('[name=password]').val());
+        $form.trigger('reset');
+      closeLogin();
+      renderAuth();
+      refresh();
+      showMessage('Вход выполнен');
+    } catch (error) {
+      $('#login-error').text(error.message);
+    }
+  });
+  $('#add-form').on('submit', function (event) {
+    event.preventDefault();
+    const $form = $(this);
     try {
-        let data = Object.fromEntries(new FormData(addForm));
-        data.available = addForm.elements.available.checked;
-        library.addBook(data); addForm.reset(); error.textContent = ''; refresh(); showMessage('Книга добавлена');
-    } catch (e) { error.textContent = e.message; }
-});
-// 4.5
-function renderMyBooks() {
-    let list = document.getElementById('my-list');
-    list.replaceChildren();
-    if (!library.currentUser) { list.textContent = 'Войдите, чтобы увидеть свои книги'; return; }
-    let active = library.getActiveLoans(library.currentUser.id);
-    if (!active.length) { list.textContent = 'Нет книг на руках'; return; }
-    for (let loan of active) {
-        let book = library.books.find(b => b.id === loan.bookId);
-        let li = document.createElement('li');
-        li.dataset.bookId = book.id;
-        li.textContent = book.title + ' — взята ' + loan.takenAt + ' ';
-        let btn = document.createElement('button');
-        btn.type = 'button'; btn.className = 'return'; btn.dataset.id = loan.id; btn.textContent = 'Вернуть';
-        li.append(btn); list.append(li);
+      const data = Object.fromEntries($form.serializeArray().map(item => [item.name, item.value]));
+      data.available = $form.find('[name=available]').prop('checked');
+      library.addBook(data);
+        $form.trigger('reset');
+      $('#add-error').text('');
+      refresh();
+      showMessage('Книга добавлена');
+    } catch (error) {
+      $('#add-error').text(error.message);
     }
-}
-function renderHistory() {
-    let list = document.getElementById('history');
-    list.replaceChildren();
-    if (!library.currentUser) { list.textContent = 'Войдите, чтобы увидеть историю'; return; }
-    let history = library.getHistory(library.currentUser.id);
-    if (!history.length) { list.textContent = 'История пуста'; return; }
-    for (let loan of history) {
-        let li = document.createElement('li');
-        let book = library.books.find(b => b.id === loan.bookId);
-        li.textContent = book.title + ' — ' + (loan.rating === null ? 'без оценки' : stars(loan.rating)) + ' ';
-        let select = document.createElement('select');
-        select.className = 'rate'; select.dataset.id = loan.id;
-        select.setAttribute('aria-label', 'Оценка: ' + book.title);
-        select.append(new Option('Оценить', ''));
-        select.firstElementChild.disabled = true;
-        for (let n = 1; n <= 5; n++) select.append(new Option(stars(n), n));
-        select.value = loan.rating === null ? '' : String(loan.rating);
-        li.append(select); list.append(li);
+  });
+  $('#my-list').on('click', 'button.return', function () {
+    act(() => library.returnBook($(this).data('id')), 'Книга возвращена');
+  });
+  $('#history').on('change', 'select.rate', function () {
+    act(() => library.rateLoan($(this).data('id'), $(this).val()), 'Оценка сохранена');
+  });
+  $('#reset-demo').on('click', async function () {
+    localStorage.removeItem('library');
+    library = new Library();
+    Object.assign(state, { query: '', genre: '', sortKey: '', sortDir: 1 });
+    $('#search-form').trigger('reset');
+    closeLogin();
+    try {
+      await library.load();
+      renderAuth();
+      refresh();
+      showMessage('Учебные данные восстановлены');
+    } catch (error) {
+      showMessage('Не удалось загрузить данные: ' + error.message, true);
     }
-}
-document.getElementById('my-list').addEventListener('click', e => {
-    let button = e.target.closest('.return');
-    if (button) act(() => library.returnBook(button.dataset.id), 'Книга возвращена');
+  });
+
+  // 5.1 и 6.1: обработчики событий окна/документа — на jQuery.
+  const previousTitle = document.title;
+  $(window).on('resize', function () { console.log(window.innerWidth); });
+  $(document).on('visibilitychange', function () {
+    document.title = document.hidden ? 'Вернись' : previousTitle;
+  });
+
+  // 5.3: асинхронная загрузка через Library.load(), данные из seed.json.
+  async function init() {
+    $('#year').text(new Date().getFullYear());
+    library = new Library();
+    try {
+      await library.load();
+      renderAuth();
+      refresh();
+    } catch (error) {
+      showMessage('Не удалось загрузить данные: ' + error.message, true);
+    }
+  }
+  init();
+
 });
-document.getElementById('history').addEventListener('change', e => {
-    if (e.target.matches('.rate')) act(() => library.rateLoan(e.target.dataset.id, e.target.value), 'Оценка сохранена');
-});
-document.getElementById('year').textContent = new Date().getFullYear();
-renderAuth();
-refresh();
